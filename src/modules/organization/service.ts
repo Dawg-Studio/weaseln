@@ -274,7 +274,11 @@ export async function removeOrganizationMember(
                     { admins: { some: { id: actor.userId } } },
                 ],
             },
-            data: { members: { disconnect: { id: input.memberId } } },
+            // A scalar write takes the organization row lock for post publication.
+            data: {
+                updatedAt: new Date(),
+                members: { disconnect: { id: input.memberId } },
+            },
             select: { id: true },
         });
     } catch (error) {
@@ -318,7 +322,10 @@ export async function demoteOrganizationMember(
     try {
         await prisma.organization.update({
             where: { id: input.organizationId, ownerId: actor.userId },
-            data: { admins: { disconnect: { id: input.memberId } } },
+            data: {
+                updatedAt: new Date(),
+                admins: { disconnect: { id: input.memberId } },
+            },
             select: { id: true },
         });
     } catch (error) {

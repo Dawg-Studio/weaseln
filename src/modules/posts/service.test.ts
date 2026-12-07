@@ -16,8 +16,8 @@ const mockPostDelete = vi.fn();
 const mockUserFindUnique = vi.fn();
 const mockOrganizationFindUnique = vi.fn();
 
-vi.mock("@/db", () => ({
-    default: {
+vi.mock("@/db", () => {
+    const db = {
         post: {
             create: (...args: unknown[]) => mockPostCreate(...args),
             update: (...args: unknown[]) => mockPostUpdate(...args),
@@ -32,8 +32,10 @@ vi.mock("@/db", () => ({
             findUnique: (...args: unknown[]) =>
                 mockOrganizationFindUnique(...args),
         },
-    },
-}));
+        $queryRaw: vi.fn(),
+    };
+    return { default: { ...db, $transaction: (write: (_tx: typeof db) => unknown) => write(db) } };
+});
 
 const actor = { userId: "alice" };
 
@@ -66,6 +68,7 @@ describe("post service", () => {
         mockPostUpdate.mockReset();
         mockPostFindMany.mockReset();
         mockPostFindUnique.mockReset();
+        mockPostFindUnique.mockResolvedValue({ organizationId: null });
         mockPostDelete.mockReset();
         mockUserFindUnique.mockReset();
 
@@ -92,6 +95,7 @@ describe("post service", () => {
         expect(mockPostUpdate.mock.calls[0][0].where).toEqual({
             id: "p1",
             userId: "alice",
+            organizationId: null,
             ...publishWhere,
         });
     });
@@ -123,6 +127,7 @@ describe("post service", () => {
         expect(mockPostUpdate.mock.calls[0][0].where).toEqual({
             id: "p1",
             userId: "alice",
+            organizationId: null,
             ...publishWhere,
         });
         expect(mockPostUpdate.mock.calls[0][0].data).toEqual({ published: true });

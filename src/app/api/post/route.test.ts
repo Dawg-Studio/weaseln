@@ -13,8 +13,8 @@ const mockUploadCloudinary = vi.fn();
 const mockGetCloudinaryImage = vi.fn();
 
 vi.mock("@/auth", () => ({ auth: () => mockAuth() }));
-vi.mock("@/db", () => ({
-    default: {
+vi.mock("@/db", () => {
+    const db = {
         post: {
             findUnique: (...args: unknown[]) => mockPostFindUnique(...args),
             create: (...args: unknown[]) => mockPostCreate(...args),
@@ -26,8 +26,10 @@ vi.mock("@/db", () => ({
         postDraft: {
             deleteMany: (...args: unknown[]) => mockDraftDelete(...args),
         },
-    },
-}));
+        $queryRaw: vi.fn(),
+    };
+    return { default: { ...db, $transaction: (write: (_tx: typeof db) => unknown) => write(db) } };
+});
 vi.mock("@/lib/cloudinary", () => ({
     uploadCloudinary: (...args: unknown[]) => mockUploadCloudinary(...args),
     getCloudinaryImage: (...args: unknown[]) =>
@@ -172,7 +174,7 @@ describe("POST /api/post", () => {
 
     it("lets an author update their own post by id", async () => {
         mockAuth.mockResolvedValue({ user: { id: "alice" } });
-        mockPostFindUnique.mockResolvedValue({ userId: "alice" });
+        mockPostFindUnique.mockResolvedValue({ userId: "alice", organizationId: null });
 
         const res = await callPost(
             validFields({
