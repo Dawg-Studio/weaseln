@@ -2,6 +2,18 @@
 
 These rules come from the concerns doc (`docs/CONCERNS.md`) and lessons captured during the browser QA pass. Future agents and contributors must follow them.
 
+## Repo skills
+
+Read [the architecture guide](ARCHITECTURE.md) before changing a feature boundary. Load the matching skill below, or read it directly. When a change moves an entry point, alters a rule, or replaces a test that a guide references, update the guide in the same change.
+
+| Skill | Load when |
+| --- | --- |
+| [Publishing](.agents/skills/weaseln-publishing/SKILL.md) | Posts, drafts, the composer, covers, customization, or Markdown |
+| [Identity and portfolio](.agents/skills/weaseln-identity-portfolio/SKILL.md) | Sign-in, profiles, experience, showcases, or resumes |
+| [Organizations](.agents/skills/weaseln-organizations/SKILL.md) | Organization settings, publishing, membership, or roles |
+| [MCP and OAuth](.agents/skills/weaseln-mcp-oauth/SKILL.md) | Agent tools, registered clients, consent, tokens, or scopes |
+| [Data and migrations](.agents/skills/weaseln-data-migrations/SKILL.md) | Database schema, migrations, seed data, or search artifacts |
+
 ## Pre-completion checklist
 
 Before declaring work done, run **both** of the following and confirm exit 0:
@@ -75,7 +87,7 @@ Running only one is **not** sufficient. The 26 pre-existing lint errors in `Tipt
 
 - **MCP tools call the service modules and never Prisma.** A tool in `src/modules/mcp/tools/` resolves the caller from the verified token (`ctx.http.authInfo`) and passes that user to a service function. A tool that reads or writes Prisma directly has duplicated an ownership rule, and the duplication is the bug.
 - **A service function takes the actor explicitly.** The actor is the first argument and one options object is the second. The ownership predicate stays in the `where` clause of the write, so a concurrent change cannot reopen the hole.
-- **The OAuth endpoints follow one grant.** Authorization code with PKCE `S256`. Confidential clients registered in Settings keep first priority; a public client may identify itself with a Client ID Metadata Document whose `client_id` equals its own URL and whose `token_endpoint_auth_method` is `none`, and the consent screen shows that document's host. No dynamic client registration. `plain` is refused. The token endpoint returns the OAuth error shape, never a stack trace.
+- **OAuth uses authorization code with refresh.** Code exchange requires PKCE `S256`; `plain` is refused. Confidential clients registered in Settings keep first priority; a public client may identify itself with a Client ID Metadata Document whose `client_id` equals its own URL and whose `token_endpoint_auth_method` is `none`, and the consent screen shows that document's host. No dynamic client registration. The token endpoint returns the OAuth error shape, never a stack trace.
 - **The scopes are exactly ten.** `posts:read`, `posts:write`, `org:read`, `org:write`, `design:read`, `design:write`, `profile:read`, `profile:write`, `portfolio:read`, `portfolio:write`. A registered client can only be granted the scopes it was created with, and a metadata client can only request a scope from this list. `profile:*` is the account text; `portfolio:*` is the resume, the experience list and the project showcases.
 - **The profile write lives in `src/modules/profile/service.ts`.** `PATCH /api/user` and the `update_profile` tool both call `updateOwnProfile`, so the allowlist, the socials merge and the post-author sync exist once. The post sync writes only the fields the request named: a save that changed nothing but the bio must not restamp `authorUsername` on every post.
 - **The resume travels over MCP as base64** and the body cap on `/api/mcp` is 8 MiB, derived from the 5 MiB resume limit. On Vercel the platform's 4.5 MB function limit is the real ceiling, so a resume that reaches an agent there is under about 3.4 MiB.

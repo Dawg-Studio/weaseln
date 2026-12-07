@@ -16,6 +16,8 @@ Repository: <https://github.com/Dawg-Studio/weaseln>
 
 ## Codebase
 
+See the [architecture guide](ARCHITECTURE.md) for the source layout and request boundaries, and the [repo skills](AGENTS.md#repo-skills) for feature-specific guidance.
+
 ### Tech stack
 
 #### Frontend
