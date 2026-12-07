@@ -10,7 +10,7 @@ import { revalidatePath } from "next/cache";
 import { postContainerInclude } from "@/utils/prismaQuery";
 import { rankContentForUser } from "@/utils/services/ranking";
 import { readCustomization } from "@/modules/post-customization/validation";
-import { createPost, updatePost } from "@/modules/posts/service";
+import { createPost, PostWriteForbiddenError, updatePost } from "@/modules/posts/service";
 import { buildWhere, buildOrderBy, paginate, ListPostsParams } from "./_query";
 //Promise<any> is a temporary fix
 
@@ -146,14 +146,10 @@ export async function POST(req: NextRequest) {
                 draft: true,
             },
         });
-        if (author?.draft) {
-            await prisma.postDraft.delete({
-                where: {
-                    userId: session.user.id,
-                },
-            });
+        const orgId = body.get("orgId");
+        if (orgId !== null && typeof orgId !== "string") {
+            return NextResponse.json({ error: "Invalid organization" }, { status: 400 });
         }
-        const orgId = body.get("orgId") as string;
         const fields = {
             title: (body.get("title") as string).trim(),
             description: (body.get("description") as string).trim(),
@@ -178,7 +174,11 @@ export async function POST(req: NextRequest) {
                       customization: customization.data,
                   },
               );
-        //deletes the draft if new post has been inserted completely
+        if (author?.draft) {
+            await prisma.postDraft.deleteMany({
+                where: { id: author.draft.id, userId: session.user.id },
+            });
+        }
         if (post && image_total === 0 && body.get("coverImage") === "undefined")
             return NextResponse.json({ data: post.titleId }, { status: 200 }); //if no new images and cover images detected
         if (post && image_total > 0) {
@@ -288,6 +288,9 @@ export async function POST(req: NextRequest) {
         revalidatePath("/new", "page");
         return NextResponse.json({ data: post.titleId }, { status: 200 });
     } catch (err) {
+        if (err instanceof PostWriteForbiddenError) {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+        }
         console.log(err);
         return NextResponse.json({ err }, { status: 500 });
     }

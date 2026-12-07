@@ -89,9 +89,20 @@ describe("/api/post/manage ownership", () => {
 
         expect(res.status).toBe(200);
         expect(mockPostUpdate).toHaveBeenCalledWith({
-            where: { id: "alices-post", userId: "alice" },
+            where: expect.objectContaining({ id: "alices-post", userId: "alice" }),
             data: { published: true },
         });
+    });
+
+    it("returns 403 when an author's publish write is denied", async () => {
+        mockAuth.mockResolvedValue({ user: { id: "alice" } });
+        mockPostFindUnique.mockResolvedValue({ userId: "alice" });
+        mockPostUpdate.mockRejectedValueOnce({ code: "P2025" });
+
+        const res = await PUT(manageRequest("PUT", "postId=alices-post&publish=true"));
+
+        expect(res.status).toBe(403);
+        expect(await res.json()).toEqual({ error: "Forbidden" });
     });
 
     it("owner-scopes the final delete mutation", async () => {

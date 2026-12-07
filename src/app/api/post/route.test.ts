@@ -24,7 +24,7 @@ vi.mock("@/db", () => ({
             findUnique: (...args: unknown[]) => mockUserFindUnique(...args),
         },
         postDraft: {
-            delete: (...args: unknown[]) => mockDraftDelete(...args),
+            deleteMany: (...args: unknown[]) => mockDraftDelete(...args),
         },
     },
 }));
@@ -183,11 +183,36 @@ describe("POST /api/post", () => {
 
         expect(res.status).toBe(200);
         expect(mockPostUpdate).toHaveBeenCalledTimes(1);
-        expect(mockPostUpdate.mock.calls[0][0].where).toEqual({
+        expect(mockPostUpdate.mock.calls[0][0].where).toMatchObject({
             id: "alices-post",
             userId: "alice",
         });
         expect(mockPostCreate).not.toHaveBeenCalled();
+    });
+
+    it("returns 403 and preserves the draft when the post write is denied", async () => {
+        mockAuth.mockResolvedValue({ user: { id: "alice" } });
+        mockUserFindUnique.mockResolvedValue({ draft: { id: "draft-1" } });
+        mockPostCreate.mockRejectedValueOnce({ code: "P2025" });
+
+        const res = await callPost(validFields({ orgId: "org-1" }));
+
+        expect(res.status).toBe(403);
+        expect(await res.json()).toEqual({ error: "Forbidden" });
+        expect(mockDraftDelete).not.toHaveBeenCalled();
+        expect(mockUploadCloudinary).not.toHaveBeenCalled();
+    });
+
+    it("clears the saved draft after a successful post write", async () => {
+        mockAuth.mockResolvedValue({ user: { id: "alice" } });
+        mockUserFindUnique.mockResolvedValue({ draft: { id: "draft-1" } });
+
+        const res = await callPost(validFields());
+
+        expect(res.status).toBe(200);
+        expect(mockDraftDelete).toHaveBeenCalledWith({
+            where: { id: "draft-1", userId: "alice" },
+        });
     });
 
     it("returns 400 when a content image has no source", async () => {

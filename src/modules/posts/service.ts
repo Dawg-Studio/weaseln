@@ -65,6 +65,31 @@ function isNotFound(error: unknown): boolean {
     );
 }
 
+export class PostWriteForbiddenError extends Error {
+    constructor() {
+        super("Not authorized");
+    }
+}
+
+function organizationMembership(userId: string) {
+    return {
+        OR: [
+            { ownerId: userId },
+            { admins: { some: { id: userId } } },
+            { members: { some: { id: userId } } },
+        ],
+    };
+}
+
+function publishablePost(userId: string) {
+    return {
+        OR: [
+            { organizationId: null },
+            { organization: organizationMembership(userId) },
+        ],
+    };
+}
+
 /**
  * The four customization columns are scalars, so a partial payload contributes
  * only the keys it names. An absent payload contributes none, which leaves an
@@ -104,14 +129,19 @@ export async function createPost(
                 titleId: slugifyWithSuffix(input.title),
                 user: { connect: { id: actor.userId } },
                 ...(input.organizationId && {
-                    organization: { connect: { id: input.organizationId } },
+                    organization: {
+                        connect: {
+                            id: input.organizationId,
+                            ...organizationMembership(actor.userId),
+                        },
+                    },
                 }),
             },
             select: { id: true, content: true, titleId: true },
         });
         return { id: post.id, titleId: post.titleId, content: post.content };
     } catch (error) {
-        if (isNotFound(error)) throw new Error("Not authorized");
+        if (isNotFound(error)) throw new PostWriteForbiddenError();
         throw error;
     }
 }
@@ -124,18 +154,27 @@ export async function updatePost(
         const post = await prisma.post.update({
             // The owner predicate stays on the mutation itself, so a concurrent
             // ownership change cannot reopen the hole.
-            where: { id: input.postId, userId: actor.userId },
+            where: {
+                id: input.postId,
+                userId: actor.userId,
+                ...(input.published && !input.organizationId && publishablePost(actor.userId)),
+            },
             data: {
                 ...postData(input),
                 ...(input.organizationId && {
-                    organization: { connect: { id: input.organizationId } },
+                    organization: {
+                        connect: {
+                            id: input.organizationId,
+                            ...organizationMembership(actor.userId),
+                        },
+                    },
                 }),
             },
             select: { id: true, content: true, titleId: true },
         });
         return { id: post.id, titleId: post.titleId, content: post.content };
     } catch (error) {
-        if (isNotFound(error)) throw new Error("Not authorized");
+        if (isNotFound(error)) throw new PostWriteForbiddenError();
         throw error;
     }
 }
@@ -221,11 +260,15 @@ export async function setPostPublished(
 ): Promise<void> {
     try {
         await prisma.post.update({
-            where: { id: input.postId, userId: actor.userId },
+            where: {
+                id: input.postId,
+                userId: actor.userId,
+                ...(input.published && publishablePost(actor.userId)),
+            },
             data: { published: input.published },
         });
     } catch (error) {
-        if (isNotFound(error)) throw new Error("Not authorized");
+        if (isNotFound(error)) throw new PostWriteForbiddenError();
         throw error;
     }
 }
