@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createPost, getPost, listPosts, updatePost } from "@/modules/posts/service";
-import { listOrganizations } from "@/modules/organization/service";
 
 import {
     handleCreatePost,
@@ -17,9 +16,6 @@ vi.mock("@/modules/posts/service", () => ({
     listPosts: vi.fn(),
     getPost: vi.fn(),
     deletePost: vi.fn(),
-}));
-vi.mock("@/modules/organization/service", () => ({
-    listOrganizations: vi.fn(),
 }));
 
 const context = {
@@ -39,7 +35,6 @@ describe("post tools", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.mocked(listPosts).mockResolvedValue([]);
-        vi.mocked(listOrganizations).mockResolvedValue([]);
         vi.mocked(getPost).mockResolvedValue({
             id: "post-1",
             title: "A post",
@@ -81,8 +76,8 @@ describe("post tools", () => {
         expect(challenge?.scopes).toEqual(["posts:read", "org:read"]);
     });
 
-    it("refuses to file a post under an organization the caller does not belong to", async () => {
-        vi.mocked(listOrganizations).mockResolvedValue([]);
+    it("passes the organization and actor to the shared write and returns its denial", async () => {
+        vi.mocked(createPost).mockRejectedValueOnce(new Error("Not authorized"));
 
         const result = await handleCreatePost(
             {
@@ -94,7 +89,10 @@ describe("post tools", () => {
         );
 
         expect(result.isError).toBe(true);
-        expect(createPost).not.toHaveBeenCalled();
+        expect(createPost).toHaveBeenCalledWith(
+            { userId: "alice" },
+            expect.objectContaining({ organizationId: "org-1" }),
+        );
     });
 
     it("creates a post with the body converted from markdown", async () => {

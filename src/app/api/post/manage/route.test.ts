@@ -9,15 +9,16 @@ const mockPostUpdate = vi.fn();
 const mockPostDelete = vi.fn();
 
 vi.mock("@/auth", () => ({ auth: () => mockAuth() }));
-vi.mock("@/db", () => ({
-    default: {
+vi.mock("@/db", () => {
+    const db = {
         post: {
             findUnique: (...args: unknown[]) => mockPostFindUnique(...args),
             update: (...args: unknown[]) => mockPostUpdate(...args),
             delete: (...args: unknown[]) => mockPostDelete(...args),
         },
-    },
-}));
+    };
+    return { default: { ...db, $transaction: (write: (_tx: typeof db) => unknown) => write(db) } };
+});
 
 function manageRequest(method: "PUT" | "DELETE", query = "postId=post-1") {
     return new Request(`http://localhost/api/post/manage?${query}`, {
@@ -89,14 +90,25 @@ describe("/api/post/manage ownership", () => {
 
         expect(res.status).toBe(200);
         expect(mockPostUpdate).toHaveBeenCalledWith({
-            where: { id: "alices-post", userId: "alice" },
+            where: expect.objectContaining({ id: "alices-post", userId: "alice" }),
             data: { published: true },
         });
     });
 
+    it("returns 403 when an author's publish write is denied", async () => {
+        mockAuth.mockResolvedValue({ user: { id: "alice" } });
+        mockPostFindUnique.mockResolvedValue({ userId: "alice", organizationId: null });
+        mockPostUpdate.mockRejectedValueOnce({ code: "P2025" });
+
+        const res = await PUT(manageRequest("PUT", "postId=alices-post&publish=true"));
+
+        expect(res.status).toBe(403);
+        expect(await res.json()).toEqual({ error: "Forbidden" });
+    });
+
     it("owner-scopes the final delete mutation", async () => {
         mockAuth.mockResolvedValue({ user: { id: "alice" } });
-        mockPostFindUnique.mockResolvedValue({ userId: "alice" });
+        mockPostFindUnique.mockResolvedValue({ userId: "alice", organizationId: null });
 
         const res = await DELETE(
             manageRequest("DELETE", "postId=alices-post"),

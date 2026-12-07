@@ -16,8 +16,8 @@ const mockPostDelete = vi.fn();
 const mockUserFindUnique = vi.fn();
 const mockOrganizationFindUnique = vi.fn();
 
-vi.mock("@/db", () => ({
-    default: {
+vi.mock("@/db", () => {
+    const db = {
         post: {
             create: (...args: unknown[]) => mockPostCreate(...args),
             update: (...args: unknown[]) => mockPostUpdate(...args),
@@ -32,8 +32,10 @@ vi.mock("@/db", () => ({
             findUnique: (...args: unknown[]) =>
                 mockOrganizationFindUnique(...args),
         },
-    },
-}));
+        $queryRaw: vi.fn(),
+    };
+    return { default: { ...db, $transaction: (write: (_tx: typeof db) => unknown) => write(db) } };
+});
 
 const actor = { userId: "alice" };
 
@@ -46,12 +48,27 @@ const postInput = {
     published: true,
 };
 
+const organizationMembership = {
+    OR: [
+        { ownerId: actor.userId },
+        { admins: { some: { id: actor.userId } } },
+        { members: { some: { id: actor.userId } } },
+    ],
+};
+const publishWhere = {
+    OR: [
+        { organizationId: null },
+        { organization: organizationMembership },
+    ],
+};
+
 describe("post service", () => {
     beforeEach(() => {
         mockPostCreate.mockReset();
         mockPostUpdate.mockReset();
         mockPostFindMany.mockReset();
         mockPostFindUnique.mockReset();
+        mockPostFindUnique.mockResolvedValue({ organizationId: null });
         mockPostDelete.mockReset();
         mockUserFindUnique.mockReset();
 
@@ -78,6 +95,8 @@ describe("post service", () => {
         expect(mockPostUpdate.mock.calls[0][0].where).toEqual({
             id: "p1",
             userId: "alice",
+            organizationId: null,
+            ...publishWhere,
         });
     });
 
@@ -108,6 +127,8 @@ describe("post service", () => {
         expect(mockPostUpdate.mock.calls[0][0].where).toEqual({
             id: "p1",
             userId: "alice",
+            organizationId: null,
+            ...publishWhere,
         });
         expect(mockPostUpdate.mock.calls[0][0].data).toEqual({ published: true });
     });
@@ -121,6 +142,51 @@ describe("post service", () => {
         expect(data.authorUsername).toBe("alice");
         // The row belongs to the session user, never to a request field.
         expect(data.user).toEqual({ connect: { id: "alice" } });
+        expect(data).not.toHaveProperty("organization");
+    });
+
+    it.each([true, false])("uses all three membership roles when assigning an organization (published=%s)", async (published) => {
+        await expect(createPost(actor, {
+            ...postInput, organizationId: "org-1", published,
+        })).resolves.toMatchObject({ id: "post-1" });
+
+        expect(mockPostCreate.mock.calls[0][0].data.organization.connect).toEqual({
+            id: "org-1",
+            ...organizationMembership,
+        });
+    });
+
+    it("denies creation when the organization membership filter matches no row", async () => {
+        mockPostCreate.mockRejectedValueOnce({ code: "P2025" });
+        await expect(
+            createPost(actor, { ...postInput, organizationId: "org-1" }),
+        ).rejects.toThrow("Not authorized");
+    });
+
+    it("denies publication when the actor no longer belongs to the stored organization", async () => {
+        mockPostUpdate.mockRejectedValueOnce({ code: "P2025" });
+        await expect(
+            setPostPublished(actor, { postId: "p1", published: true }),
+        ).rejects.toThrow("Not authorized");
+    });
+
+    it("checks the destination when moving an unpublished post", async () => {
+        await updatePost(actor, {
+            ...postInput, postId: "p1", organizationId: "org-1", published: false,
+        });
+
+        const { where, data } = mockPostUpdate.mock.calls[0][0];
+        expect(where).toEqual({ id: "p1", userId: "alice" });
+        expect(data.organization.connect).toEqual({ id: "org-1", ...organizationMembership });
+    });
+
+    it("lets an author unpublish without current organization membership", async () => {
+        await setPostPublished(actor, { postId: "p1", published: false });
+
+        expect(mockPostUpdate).toHaveBeenCalledWith({
+            where: { id: "p1", userId: "alice" },
+            data: { published: false },
+        });
     });
 
     it("validates the customization before writing", async () => {

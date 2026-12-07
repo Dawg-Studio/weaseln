@@ -6,6 +6,7 @@ import prisma from "@/db";
 import {
     deletePost,
     listPosts,
+    PostWriteForbiddenError,
     setPostPublished,
     type PostSort,
 } from "@/modules/posts/service";
@@ -77,6 +78,9 @@ export async function PUT(req: NextRequest) {
         );
         return NextResponse.json({ status: 200 });
     } catch (err) {
+        if (err instanceof PostWriteForbiddenError) {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+        }
         console.log(err);
         return NextResponse.json({ err }, { status: 500 });
     }

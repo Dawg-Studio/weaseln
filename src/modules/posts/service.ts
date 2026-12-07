@@ -65,6 +65,62 @@ function isNotFound(error: unknown): boolean {
     );
 }
 
+export class PostWriteForbiddenError extends Error {
+    constructor() {
+        super("Not authorized");
+    }
+}
+
+function organizationMembership(userId: string) {
+    return {
+        OR: [
+            { ownerId: userId },
+            { admins: { some: { id: userId } } },
+            { members: { some: { id: userId } } },
+        ],
+    };
+}
+
+function publishablePost(userId: string) {
+    return {
+        OR: [
+            { organizationId: null },
+            { organization: organizationMembership(userId) },
+        ],
+    };
+}
+
+async function withOrganizationPostWrite<T>(
+    actor: PostActor,
+    input: { postId?: string; organizationId?: string | null; published: boolean },
+    write: (_db: Prisma.TransactionClient, _storedOrganizationId?: string | null) => Promise<T>,
+): Promise<T> {
+    if (!input.organizationId && !(input.postId && input.published)) {
+        return write(prisma);
+    }
+    return prisma.$transaction(async (tx) => {
+        let storedOrganizationId: string | null | undefined;
+        if (!input.organizationId && input.postId) {
+            const stored = await tx.post.findUnique({
+                where: { id: input.postId, userId: actor.userId },
+                select: { organizationId: true },
+            });
+            if (!stored) throw new PostWriteForbiddenError();
+            storedOrganizationId = stored.organizationId;
+        }
+        const organizationId = input.organizationId || storedOrganizationId;
+        if (organizationId) {
+            // Revocations explicitly update this row in their membership write.
+            // Hold it until the post write commits so revocation cannot overtake it.
+            await tx.$queryRaw`
+                SELECT id FROM organizations."Organization"
+                WHERE id = ${organizationId} FOR SHARE
+            `;
+        }
+        return write(tx, storedOrganizationId);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+}
+
 /**
  * The four customization columns are scalars, so a partial payload contributes
  * only the keys it names. An absent payload contributes none, which leaves an
@@ -95,23 +151,30 @@ export async function createPost(
         select: { name: true, image: true, username: true },
     });
     try {
-        const post = await prisma.post.create({
-            data: {
-                ...postData(input),
-                author: author?.name ?? "",
-                authorImage: author?.image ?? "",
-                authorUsername: author?.username ?? null,
-                titleId: slugifyWithSuffix(input.title),
-                user: { connect: { id: actor.userId } },
-                ...(input.organizationId && {
-                    organization: { connect: { id: input.organizationId } },
-                }),
-            },
-            select: { id: true, content: true, titleId: true },
-        });
+        const post = await withOrganizationPostWrite(actor, input, (db) =>
+            db.post.create({
+                data: {
+                    ...postData(input),
+                    author: author?.name ?? "",
+                    authorImage: author?.image ?? "",
+                    authorUsername: author?.username ?? null,
+                    titleId: slugifyWithSuffix(input.title),
+                    user: { connect: { id: actor.userId } },
+                    ...(input.organizationId && {
+                        organization: {
+                            connect: {
+                                id: input.organizationId,
+                                ...organizationMembership(actor.userId),
+                            },
+                        },
+                    }),
+                },
+                select: { id: true, content: true, titleId: true },
+            }),
+        );
         return { id: post.id, titleId: post.titleId, content: post.content };
     } catch (error) {
-        if (isNotFound(error)) throw new Error("Not authorized");
+        if (isNotFound(error)) throw new PostWriteForbiddenError();
         throw error;
     }
 }
@@ -121,21 +184,35 @@ export async function updatePost(
     input: UpdatePostInput,
 ): Promise<{ id: string; titleId: string; content: unknown }> {
     try {
-        const post = await prisma.post.update({
-            // The owner predicate stays on the mutation itself, so a concurrent
-            // ownership change cannot reopen the hole.
-            where: { id: input.postId, userId: actor.userId },
-            data: {
-                ...postData(input),
-                ...(input.organizationId && {
-                    organization: { connect: { id: input.organizationId } },
-                }),
-            },
-            select: { id: true, content: true, titleId: true },
-        });
+        const post = await withOrganizationPostWrite(
+            actor,
+            input,
+            (db, storedOrganizationId) => db.post.update({
+                where: {
+                    id: input.postId,
+                    userId: actor.userId,
+                    ...(storedOrganizationId !== undefined && {
+                        organizationId: storedOrganizationId,
+                        ...publishablePost(actor.userId),
+                    }),
+                },
+                data: {
+                    ...postData(input),
+                    ...(input.organizationId && {
+                        organization: {
+                            connect: {
+                                id: input.organizationId,
+                                ...organizationMembership(actor.userId),
+                            },
+                        },
+                    }),
+                },
+                select: { id: true, content: true, titleId: true },
+            }),
+        );
         return { id: post.id, titleId: post.titleId, content: post.content };
     } catch (error) {
-        if (isNotFound(error)) throw new Error("Not authorized");
+        if (isNotFound(error)) throw new PostWriteForbiddenError();
         throw error;
     }
 }
@@ -220,12 +297,23 @@ export async function setPostPublished(
     input: { postId: string; published: boolean },
 ): Promise<void> {
     try {
-        await prisma.post.update({
-            where: { id: input.postId, userId: actor.userId },
-            data: { published: input.published },
-        });
+        await withOrganizationPostWrite(
+            actor,
+            input,
+            (db, storedOrganizationId) => db.post.update({
+                where: {
+                    id: input.postId,
+                    userId: actor.userId,
+                    ...(storedOrganizationId !== undefined && {
+                        organizationId: storedOrganizationId,
+                        ...publishablePost(actor.userId),
+                    }),
+                },
+                data: { published: input.published },
+            }),
+        );
     } catch (error) {
-        if (isNotFound(error)) throw new Error("Not authorized");
+        if (isNotFound(error)) throw new PostWriteForbiddenError();
         throw error;
     }
 }
