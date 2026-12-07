@@ -242,6 +242,8 @@ The post composer lives at `/new`. Auth is gated; anonymous visits redirect to `
 9. Click **Publish**.
 10. **Expected:** redirected to `/alice/qa-hello-world-<timestamp>` (the post page). Title, description, body, and (if uploaded) cover image render.
 
+Organization owners, admins, and members can publish under their organization. A denied publish keeps the saved draft. The post service and route unit tests cover the permission checks with mocked persistence.
+
 ### 5.2 Happy-path publish as bob (no org)
 1. Log in as bob (fresh context).
 2. Navigate to `/new`.
