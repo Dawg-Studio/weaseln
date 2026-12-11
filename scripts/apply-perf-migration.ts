@@ -63,6 +63,7 @@ const SQL_PATHS = [
     "prisma/migrations/20260906181623_db_perf/migration.sql",
     "prisma/migrations/20261124000000_portfolio_oauth/migration.sql",
     "prisma/migrations/20261124000001_post_background_columns/migration.sql",
+    "prisma/migrations/20261124000002_post_audio_columns/migration.sql",
 ];
 
 async function main() {
