@@ -4,12 +4,13 @@ import {
     faBirthdayCake,
     faBlog,
     faBriefcase,
+    faFileLines,
     faHashtag,
+    faImages,
     faLocationPin,
     faPeopleGroup,
     faThumbtack,
 } from "@fortawesome/free-solid-svg-icons";
-import type { FormSocials } from "@/types/user";
 import { Fragment, Suspense } from "react";
 import Link from "next/link";
 import PostList from "@/components/post/PostList";
@@ -17,7 +18,24 @@ import Image from "next/image";
 import QueryWrapper from "@/components/provider/QueryWrapper";
 import { auth } from "@/auth";
 import UserFollowButton from "@/components/user/actions/UserFollowButton";
+import ShowcaseBlock from "@/components/portfolio/ShowcaseBlock";
+import ProfileNav from "@/components/user/ProfileNav";
+import ProfileResume from "@/components/user/ProfileResume";
+import { resumeDownloadUrl } from "@/utils/resumeDownloadUrl";
+import {
+    FACTS_SECTIONS,
+    sectionsForTab,
+    visibleTabs,
+    type ProfileTab,
+    type RenderedSection,
+} from "@/components/user/sections";
 import { Organization, User } from "@/generated/prisma/client";
+import type {
+    ExperienceInput,
+    ItemInput,
+    ShowcaseInput,
+} from "@/modules/portfolio/types";
+import { renderableSocials } from "@/utils/socials";
 import {
     normalizeProfileCustomization,
 } from "@/modules/profile-customization/validation";
@@ -97,6 +115,7 @@ const UserOrgProfile = async ({
     members,
     orgMembers,
     customization: customizationProp,
+    tab,
 }: {
     user?: User;
     org?: Organization;
@@ -114,9 +133,14 @@ const UserOrgProfile = async ({
         role: "owner" | "admin" | "member";
     }[];
     customization?: ProfileCustomization | null;
+    /** The tab this profile renders. Without it the component renders the
+     *  single scroll the organization profile uses. */
+    tab?: ProfileTab;
 }) => {
     const session = await auth();
     const customization = normalizeProfileCustomization(customizationProp);
+    const profilePath = userId ?? user?.username ?? "";
+    const isOwner = session?.user?.id === user?.id;
     const visibleSections = customization.layout.sectionOrder.filter(
         (section) => !customization.layout.hiddenSections.includes(section),
     );
@@ -157,8 +181,7 @@ const UserOrgProfile = async ({
     const hasPinnedPost = Boolean(user?.pinned);
     const hasUserOrganizations =
         Array.isArray(userOrgs) && userOrgs.length > 0;
-    const socialsList = (user?.socials as FormSocials[]) ??
-        (org?.socials as FormSocials[]) ?? [];
+    const socialsList = renderableSocials(user?.socials ?? org?.socials);
     const hasSocials = socialsList.some((social) => social?.url !== "");
 
     const renderHero = () => (
@@ -423,6 +446,38 @@ const UserOrgProfile = async ({
         </div>
     );
 
+    // The portfolio relations arrive on `user` because getProfile is the only
+    // loader involved; read them the way this file already reads organizations.
+    const portfolio = user as
+        | (User & {
+              showcases?: (ShowcaseInput & {
+                  id: string;
+                  slug: string;
+                  items: (ItemInput & { id: string; slug: string })[];
+              })[];
+              experience?: (ExperienceInput & { id: string })[];
+          })
+        | undefined;
+
+    const renderShowcases = () => {
+        const showcases = portfolio?.showcases ?? [];
+        if (showcases.length === 0) return null;
+
+        return (
+            <div className={`p-4 ${cardClasses} ${alignClasses}`}>
+                {showcases.map((showcase) => (
+                    <ShowcaseBlock
+                        key={showcase.id}
+                        showcase={showcase}
+                        items={showcase.items}
+                        userId={profilePath}
+                        titleHref={`/${profilePath}/portfolio/${showcase.slug}`}
+                    />
+                ))}
+            </div>
+        );
+    };
+
     const renderOrgMembers = () => {
         // ponytail: org-members is rendered as a separate block (not a section
         // in sectionOrder) so hiding the "posts" section on an org profile
@@ -470,13 +525,20 @@ const UserOrgProfile = async ({
         );
     };
 
-    const renderers: Record<string, () => React.ReactNode> = {
+    const renderers: Record<RenderedSection, () => React.ReactNode> = {
         hero: renderHero,
         stats: renderStats,
+        // about and interests render inside the hero block.
+        about: () => null,
+        interests: () => null,
         socials: renderSocials,
         featuredPost: renderFeaturedPost,
         organizations: renderUserOrganizations,
         posts: renderPosts,
+        // The experience and the resume file render in the Resume tab.
+        experience: () => null,
+        showcases: renderShowcases,
+        resume: () => null,
     };
 
     const statsVisible = visibleSections.includes("stats");
@@ -487,6 +549,103 @@ const UserOrgProfile = async ({
             : customization.layout.variant === "sidebar"
               ? true
               : statsVisible || socialsVisible;
+
+    /**
+     * The content of the active tab. The rules live in `sections.ts`; this
+     * only decides what the tab is made of.
+     */
+    const renderTabContent = () => {
+        const activeTab = tab;
+        if (!activeTab) return null;
+        const sections = sectionsForTab(activeTab, visibleSections);
+
+        if (activeTab === "resume") {
+            const showExperience = sections.includes("experience");
+            const showResume = sections.includes("resume");
+            const skills = showExperience ? (user?.skills ?? []) : [];
+            const experience = showExperience
+                ? (portfolio?.experience ?? [])
+                : [];
+            const downloadUrl =
+                showResume && user ? resumeDownloadUrl(user, isOwner) : null;
+            if (skills.length === 0 && experience.length === 0 && !downloadUrl) {
+                return <EmptyTab icon={faFileLines} title="No resume yet." />;
+            }
+            return (
+                <div className={`p-4 ${cardClasses} ${alignClasses}`}>
+                    <ProfileResume
+                        skills={skills}
+                        experience={experience}
+                        downloadUrl={downloadUrl}
+                    />
+                </div>
+            );
+        }
+
+        if (
+            activeTab === "projects" &&
+            (portfolio?.showcases ?? []).length === 0
+        ) {
+            return <EmptyTab icon={faImages} title="No projects yet." />;
+        }
+
+        return (
+            <>
+                {sections.map((section) => (
+                    <Fragment key={section}>{renderers[section]?.()}</Fragment>
+                ))}
+            </>
+        );
+    };
+
+    if (tab) {
+        const factsSections = visibleSections.filter((s) =>
+            FACTS_SECTIONS.includes(s),
+        );
+        const facts = factsSections.map((s) => (
+            <Fragment key={s}>{renderers[s]?.()}</Fragment>
+        ));
+
+        return (
+            <div
+                className={containerClass}
+                style={{
+                    ...containerStyle,
+                    marginLeft: "calc(50% - 50vw)",
+                    marginRight: "calc(50% - 50vw)",
+                    minWidth: "100vw",
+                }}
+            >
+                <div className="mx-auto w-full max-w-[88rem] px-4 py-8 sm:px-6 lg:px-8 lg:py-12">
+                    {visibleSections.includes("hero") && (
+                        <Fragment key="hero">{renderHero()}</Fragment>
+                    )}
+                    <ProfileNav
+                        userId={profilePath}
+                        active={tab}
+                        tabs={visibleTabs(customization.layout.hiddenSections)}
+                    />
+                    {useSidebarLayout ? (
+                        <div className="flex flex-wrap mx-auto lg:flex-nowrap md:space-x-12 md:space-y-0">
+                            <div
+                                // top-20 clears the 64px navbar by the same 16px as
+                                // every other sticky rail in the app.
+                                className={`lg:w-1/4 mx-auto h-2/4 md:sticky top-20 p-12 mb-12 lg:mb-0 ${SPACING_CLASS[customization.spacingDensity]} ${alignClasses}`}
+                            >
+                                {facts}
+                            </div>
+                            <div className="w-full">{renderTabContent()}</div>
+                        </div>
+                    ) : (
+                        <>
+                            {facts}
+                            {renderTabContent()}
+                        </>
+                    )}
+                </div>
+            </div>
+        );
+    }
 
     if (useSidebarLayout) {
         const sidebarSections = visibleSections.filter(
@@ -562,3 +721,22 @@ const UserOrgProfile = async ({
 };
 
 export default UserOrgProfile;
+
+/**
+ * A tab with nothing in it says so, the way the empty feed does. A tab that
+ * is simply blank reads as a broken page.
+ */
+function EmptyTab({
+    icon,
+    title,
+}: {
+    icon: typeof faFileLines;
+    title: string;
+}) {
+    return (
+        <div className="brand-wash flex flex-col items-center justify-center gap-3 rounded-box border border-dashed border-hairline-strong px-6 py-14 text-center">
+            <FontAwesomeIcon icon={icon} className="text-3xl text-primary/55" />
+            <h3 className="text-base font-semibold text-base-content">{title}</h3>
+        </div>
+    );
+}

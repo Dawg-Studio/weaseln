@@ -242,6 +242,8 @@ The post composer lives at `/new`. Auth is gated; anonymous visits redirect to `
 9. Click **Publish**.
 10. **Expected:** redirected to `/alice/qa-hello-world-<timestamp>` (the post page). Title, description, body, and (if uploaded) cover image render.
 
+Organization owners, admins, and members can publish under their organization. A denied publish keeps the saved draft. The post service and route unit tests cover the permission checks with mocked persistence.
+
 ### 5.2 Happy-path publish as bob (no org)
 1. Log in as bob (fresh context).
 2. Navigate to `/new`.
@@ -461,21 +463,96 @@ This step verifies the server-side guard. Optional but recommended:
 
 ---
 
-## 8. Text-to-Audio (Issue #22)
+## 8. Portfolio profiles
+
+The seed gives alice two showcases (`photography` in the `gallery` layout with two items, `projects` in `grid` with one) and two experience rows. Her resume is **not** seeded — upload one by hand.
+
+The profile is three routes: `/alice` is the **Posts** tab, `/alice/projects` the **Projects** tab and `/alice/resume` the **Resume** tab. The navigation sits under the profile card on all three.
+
+### 8.1 The profile opens on the Posts tab
+1. Anonymous context, open `/alice`.
+2. **Expected:** the profile card (avatar, name, bio), then the navigation with **Posts**, **Projects** and **Resume**, then the post feed. **Posts** is the marked current tab.
+3. **Expected:** no **Resume** download, because `resumePublic` is off for a seeded user.
+
+### 8.2 The navigation opens the other two views
+1. Click **Projects** in the navigation.
+2. **Expected:** `/alice/projects` opens, **Projects** is the marked current tab, and the two seeded showcases render — "Photography" as an image grid and "Projects" as a card with a link.
+3. Click the **Photography** heading.
+4. **Expected:** `/alice/portfolio/photography` opens.
+5. Click **Resume** in the navigation.
+6. **Expected:** `/alice/resume` opens with the three skill chips and the two seeded experience rows, split into **Work** and **Education**.
+
+### 8.3 Showcase and item pages open
+1. From `/alice/projects`, click a Photography image.
+2. **Expected:** the item page at `/alice/portfolio/photography/<slug>` opens, showing the gallery images, the summary, the date, and the tags.
+3. Click the showcase title in the breadcrumb.
+4. **Expected:** `/alice/portfolio/photography` lists both items.
+
+### 8.4 The settings page splits the sections and still saves
+1. As alice, open `/settings/profile/customization`.
+2. **Expected:** the **Sections** list holds the profile sections (Hero, Stats, About, Social Links, Featured Post, Interests, Organizations) with their up/down buttons, and a **Tabs** list below it holds **Projects**, **Resume timeline** and **Resume file**, each with a checkbox. A line says the Posts tab is always shown.
+3. Move **Stats** up and wait for the **Saved** indicator.
+4. **Expected:** the order persists after a reload and no request fails.
+5. Hide **Projects** in the Tabs list, wait for the **Saved** indicator, reload `/alice`.
+6. **Expected:** the **Projects** tab is gone from the navigation. With Showcases still hidden, `/alice/projects` still lists the showcase blocks — hiding is presentational.
+7. Show **Projects** again.
+
+### 8.5 Hiding half of the resume
+1. As alice, open `/settings/profile/customization`.
+2. Untick **Resume timeline**, wait for the **Saved** indicator, reload `/alice/resume`.
+3. **Expected:** the **Resume** tab is still in the navigation, and it shows the download button but no skill chips and no **Work** or **Education** list — the skills follow the Experience section, so they go with the timeline.
+4. Untick **Resume file** as well.
+5. **Expected:** the **Resume** tab is gone from the navigation. Tick both back on.
+
+### 8.6 Another user cannot open alice's editor
+1. As bob, open `/settings/portfolio/showcase/<alice's showcase id>`.
+2. **Expected:** HTTP 404. Never 200, and never a 403 that confirms the id exists.
+3. `PATCH /api/portfolio/showcase` with alice's `showcaseId` and bob's session.
+4. **Expected:** HTTP 404 and alice's showcase is unchanged.
+
+### 8.7 Resume upload is stored but changes nothing until applied
+1. As alice, open `/settings/portfolio`.
+2. Upload a text-based PDF resume (≤ 5 MiB).
+3. **Expected:** a success toast, then a checklist of the experience rows found, with editable fields, a skills field, and an "Add N entries" button. `/alice/resume` has **not** changed yet.
+4. Untick one row, press **Add N entries**.
+5. **Expected:** only the ticked rows are added to `/alice/resume`.
+
+### 8.8 Negative — a non-PDF is refused
+1. As alice, rename any non-PDF file to `resume.pdf` and upload it.
+2. **Expected:** HTTP 415 and an error toast; `resumeUrl` is unchanged.
+
+### 8.9 Resume privacy
+1. With a resume uploaded, leave **Show a download link on my profile** off.
+2. Open `/api/portfolio/resume/download?userId=<alice id>` in the anonymous context.
+3. **Expected:** 404.
+4. Turn the toggle on, reload `/alice/resume`.
+5. **Expected:** a working **Download resume** link; the anonymous request above now redirects to a signed Cloudinary URL that serves the PDF.
+6. Press **Remove resume**.
+7. **Expected:** the file is gone from Cloudinary (check the media library), the columns are null, and `/alice/resume` shows no download link.
+
+### 8.10 Negative — the 13th gallery image
+1. As alice, open a showcase editor and add images until the gallery reads **12 of 12**.
+2. **Expected:** the gallery file input is disabled; the server also refuses a 13th URL with HTTP 400.
+
+### 8.11 The organization profile is unchanged
+1. Open `/organization/weaseln-test-org`.
+2. **Expected:** the single scroll it has today — no navigation, and the members list with its role badges.
+
+## 9. Text-to-Audio (Issue #22)
 
 The post page (`/<userId>/<slug>`) exposes a **Listen** panel: server-synthesized audio (`Generate audio` → `<audio controls>`) plus a **Browser voice** fallback (`speechSynthesis`). Both are optional and never block publishing or reading. Default provider is the zero-deps `mock` WAV (tone) — enable VoxCPM via env (see `docs/TTS_EVALUATION.md`).
 
-### 8.1 Public read & initial state
+### 9.1 Public read & initial state
 
 1. As anonymous, visit `/alice/welcome-to-weaseln`.
 2. **Expected:** a `Listen` section with text "Convert this post to audio", `Generate audio` and `Browser voice` buttons, no `<audio>` element, no errors. `GET /api/post/audio?postId=<id>` returns `audioStatus: "none"`, `audioUrl: null`.
 
-### 8.2 Anonymous generate is gated
+### 9.2 Anonymous generate is gated
 
 1. In the same anonymous context, `POST /api/post/audio` with `{ postId: "<id>" }` (no cookies).
 2. **Expected:** `401 { code: "UNAUTHORIZED", message: "Sign in to generate audio." }`. The page's `Generate audio` button surfaces "Sign in to generate audio." when clicked.
 
-### 8.3 Generate and play (alice, published post)
+### 9.3 Generate and play (alice, published post)
 
 1. Log in as alice. Visit `/alice/welcome-to-weaseln`. Scroll to `Listen`.
 2. Click **Generate audio**.
@@ -483,30 +560,30 @@ The post page (`/<userId>/<slug>`) exposes a **Listen** panel: server-synthesize
 4. Reload the page.
 5. **Expected:** the `<audio>` element is still there — generation was persisted on `Post.audioUrl`. No second generation needed.
 
-### 8.4 Regenerate
+### 9.4 Regenerate
 
 1. As alice, on the same post where audio is `ready`, click **Regenerate**.
 2. **Expected:** a new generation starts (spinner), then replaces the existing `audioUrl` with the same path but new file bytes. The count remains 1 file per post.
 
-### 8.5 Browser voice fallback
+### 9.5 Browser voice fallback
 
 1. As alice (or anonymous) on any published post, click **Browser voice**.
 2. **Expected:** if `speechSynthesis` is available, speech starts; button flips to `Stop`, clicking again cancels. Info toast: "Playing with browser voice (no server cost)." — no server request is made. If `speechSynthesis` is unavailable, a warning is shown.
 
-### 8.6 Unsupported / unavailable states
+### 9.6 Unsupported / unavailable states
 
 * **Empty content:** `checkEligibility` rejects posts with <10 chars or >5000 chars → `POST` returns `400 { code: "EMPTY_CONTENT" | "TOO_LONG" }`, UI shows warning. Long posts advise to shorten/split.
 * **Unavailable VoxCPM:** with `TTS_PROVIDER=voxcpm` and `VOXCPM_API_URL` unset, `POST` returns `503 { code: "UNAVAILABLE", message: "VoxCPM service is not configured..." }`, UI suggests browser voice.
 * **Generation failure:** if the provider throws, post is marked `audioStatus: "failed"` and `audioError` is exposed in the panel's error alert; the post body still renders.
 * **Rate limit:** exceed `10/hour per user` or `5/hour per post` → `429 RATE_LIMITED` with `RetryAfter`. UI shows the message; cached `ready` reads do not count toward the limit.
 
-### 8.7 Non-blocking publish/read
+### 9.7 Non-blocking publish/read
 
 1. With TTS misconfigured (`TTS_PROVIDER=voxcpm` but no URL), publish a new QA post at `/new` (§5.1 steps). It must succeed and redirect to `/<user>/<titleId>` with no console 500s. The new post's `Listen` panel still renders (shows `UNAVAILABLE` on generate attempts) and article text still renders.
 
 ---
 
-## 9. What a passing QA run looks like
+## 10. What a passing QA run looks like
 
 A clean run is:
 - `npm run db:seed` succeeds, `npm run dev` (with `ENABLE_DEV_LOGIN=true`) boots without errors.
@@ -516,13 +593,14 @@ A clean run is:
 - All §5 post-creation checks pass.
 - All §6 post-customization checks pass.
 - All §7 profile-customization checks pass.
-- All §8 text-to-audio checks pass.
+- All §8 portfolio-profile checks pass.
+- All §9 text-to-audio checks pass.
 - No console errors in the browser on the visited routes (Socket.IO connection failures are expected if the standalone Socket.IO server on `ws://localhost:5000` isn't running — they don't block functional correctness).
 - No 500s in the server log.
 
 ---
 
-## 10. Agent quick-reference
+## 11. Agent quick-reference
 
 ```js
 // Minimal helper for Playwright:
@@ -554,3 +632,157 @@ function titleIdFromUrl(url) {
 
 **Seeded emails:** `alice@test.com`, `bob@test.com`, `carol@test.com`.
 **Server flag:** `ENABLE_DEV_LOGIN=true` must be set when starting `npm run dev`. Without it, `/api/dev-login` returns 404 and no login is possible.
+
+## 12. MCP server
+
+The MCP endpoint and its OAuth flow need a running server and a real
+database, so they are not covered by the unit tests. Run these after
+`npm run db:seed` and with `ENABLE_DEV_LOGIN=true npm run dev`.
+
+### Register a client
+
+1. Sign in as alice and open `/settings/mcp-clients`.
+2. Create a client named `OpenCode` with the redirect URI
+   `http://127.0.0.1:19876/callback` and every permission.
+3. The dialog shows the client id and the secret once. Copy both.
+
+The page is reachable two ways: **Settings > MCP clients** in the left nav,
+and the link in the last step of the MCP instructions on `/settings/account`.
+
+### A client that identifies itself with a metadata document
+
+OpenCode does this by default: `https://opencode.ai/oauth/opencode/client.json`
+is its client id, and it redeems the code with no secret at all. The server
+fetches that document, so the check needs outbound HTTPS.
+
+1. Open `http://localhost:3000/.well-known/oauth-protected-resource/api/mcp`
+   and check that `resource` and `authorization_servers` name this host.
+2. Open `http://localhost:3000/.well-known/oauth-authorization-server` and
+   check `client_id_metadata_document_supported: true`.
+3. Open the authorize endpoint in the signed-in browser, with OpenCode's
+   document as the client id:
+
+   ```
+   http://localhost:3000/oauth/authorize?response_type=code&client_id=https://opencode.ai/oauth/opencode/client.json&redirect_uri=http://127.0.0.1:19876/callback&state=xyz&code_challenge=iMnq5o6zALKXGivsnlom_0F5_WYda32GHkxlV7mq7hQ&code_challenge_method=S256
+   ```
+
+   The consent screen reads "Allow opencode to use your account?" and carries
+   "Approved by opencode.ai" with the warning that the app registered itself.
+   The request names no scope, so the grant is all ten permissions. Allow it
+   and the browser lands on the loopback address with a `code`.
+4. Exchange the code with no `client_secret`:
+
+   ```bash
+   curl -X POST http://localhost:3000/oauth/token \
+     -H 'content-type: application/x-www-form-urlencoded' \
+     -d 'grant_type=authorization_code' \
+     -d 'client_id=https://opencode.ai/oauth/opencode/client.json' \
+     -d 'code=<code>' \
+     -d 'redirect_uri=http://127.0.0.1:19876/callback' \
+     -d 'code_verifier=verifier'
+   ```
+
+   Expect `200` with an `access_token`.
+5. Negative: send the same exchange with the `client_id` of the client
+   registered above and no `client_secret`. Expect `401 invalid_client`: only
+   a `client_id` that is a metadata document may go secretless.
+
+### Authorize a client
+
+Open the authorize endpoint in the signed-in browser. Replace
+`<client id>` with the one from the settings page and use the `code_challenge`
+below, whose `code_verifier` is `verifier`:
+
+```
+http://localhost:3000/oauth/authorize?response_type=code&client_id=<client id>&redirect_uri=http://127.0.0.1:19876/callback&scope=posts:read&posts:write&state=xyz&code_challenge=iMnq5o6zALKXGivsnlom_0F5_WYda32GHkxlV7mq7hQ&code_challenge_method=S256
+```
+
+The consent screen names the client and the permissions. Allow it and the
+browser is redirected to the redirect URI with a `code` and the `state`.
+
+The token endpoint recomputes `base64url(sha256(code_verifier))` and compares it
+to the stored challenge, so a challenge that was not derived from the verifier
+gets past the authorize step and then answers `400 invalid_grant`. The value
+above is `base64url(sha256("verifier"))`.
+
+### Exchange the code
+
+```bash
+curl -X POST http://localhost:3000/oauth/token \
+  -H 'content-type: application/x-www-form-urlencoded' \
+  -d 'grant_type=authorization_code' \
+  -d 'client_id=<client id>' \
+  -d 'client_secret=<secret>' \
+  -d 'code=<code>' \
+  -d 'redirect_uri=http://127.0.0.1:19876/callback' \
+  -d 'code_verifier=verifier'
+```
+
+The response carries an `access_token` and a `refresh_token`. Sending the
+same code a second time answers `400 invalid_grant`.
+
+### Call the endpoint
+
+```bash
+curl -X POST http://localhost:3000/api/mcp \
+  -H "authorization: Bearer <access token>" \
+  -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+The response lists the thirty-six tools. A request without a token answers
+`401` with a `WWW-Authenticate` challenge that points at
+`/.well-known/oauth-protected-resource/api/mcp`.
+
+A body over 4.5 MB never reaches the app when it is deployed on Vercel: the
+platform refuses it first. The app's own cap is 8 MiB, so on that deployment
+a resume that reaches an agent is under about 3.4 MiB. The web form has the
+same ceiling.
+
+### Write through a tool
+
+Call `whoami` and check that it reports alice. Then call `create_post` with
+`contentMarkdown`, open the post in the browser, and check that it renders
+the markdown that was sent.
+
+### The profile and portfolio tools
+
+These need a client registered with `profile:read`, `profile:write`,
+`portfolio:read` and `portfolio:write`; a client registered before those
+existed carries only the first six and answers a scope challenge. The
+settings page lists each client's permissions.
+
+1. Call `list_portfolio` and check the shape: `{ showcases: [...], experience: [...] }`.
+2. Call `get_profile` and check that it returns the account text and no
+   download link.
+3. Call `create_showcase` with a title and `layout: "grid"`, then
+   `create_item` with the returned id, and open `/settings/portfolio` in the
+   browser: the showcase and the project are there.
+4. Upload a resume: call `upload_resume` with a small PDF as base64, check
+   that the response carries a `proposal`, then call `apply_resume` with it
+   and check that the experience list and the headline reached the profile
+   page.
+5. Call `update_profile` with a new bio and check the settings page shows it.
+6. Call `set_resume_visibility` with `isPublic: true`, then `get_resume` and
+   confirm the download link works in a signed-out browser.
+
+### The setup instructions
+
+`/settings/account` carries the MCP section. It is what a user reads before
+connecting a client, so check it as alice.
+
+1. Open `/settings/account` and scroll to the MCP section, below the API
+   keys.
+2. The endpoint reads `http://localhost:3000/api/mcp` — the host the browser
+   is on, not the configured `BASE_URL`. On a preview deployment it reads
+   the preview host.
+3. The **Copy the MCP endpoint URL** button puts that URL on the clipboard.
+4. The **Copy the MCP client configuration** button puts the OpenCode config
+   on the clipboard, with the endpoint filled in and no `oauth` block, no
+   `client_id` and no `client_secret`: that snippet is the zero-key form.
+5. The last step offers the registered-client config under the **Copy the
+   registered-client configuration** button, which does carry `<client id>`
+   and `<client secret>` as its two placeholders, and links to
+   `/settings/mcp-clients`.
+6. All ten permissions are listed with what each one grants.

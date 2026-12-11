@@ -8,6 +8,7 @@ import {
     HEADING_SIZES,
     PROFILE_LAYOUT_VARIANTS,
     PROFILE_PRESETS,
+    PROFILE_SECTION_GROUPS,
     PROFILE_SECTIONS,
     SPACING_DENSITIES,
     TEXT_ALIGNS,
@@ -22,10 +23,13 @@ export const DEFAULT_PROFILE_LAYOUT: ProfileLayout = {
         "hero",
         "stats",
         "about",
+        "experience",
+        "showcases",
         "socials",
         "featuredPost",
         "interests",
         "organizations",
+        "resume",
         "posts",
     ],
     hiddenSections: ["organizations"],
@@ -133,8 +137,35 @@ function assertLayout(value: unknown): ProfileLayout {
     };
 }
 
-export type ProfileCustomizationInput = Partial<ProfileCustomization>;
+/**
+ * The layout the settings page saves. The profile sections keep the owner's
+ * order, the tab sections follow in a fixed tail, and "posts" is last and
+ * never hidden. Every id stays in the order, because the validator refuses a
+ * hidden section that is not in it - a legacy row with "posts" hidden would
+ * otherwise fail its own save.
+ */
+export function layoutForSave(layout: ProfileLayout): ProfileLayout {
+    const owner = layout.sectionOrder.filter((section) =>
+        PROFILE_SECTION_GROUPS.profile.includes(section),
+    );
+    const order: ProfileSection[] = [
+        ...owner,
+        ...PROFILE_SECTION_GROUPS.tabs,
+        "posts",
+    ];
+    const missing = PROFILE_SECTIONS.filter(
+        (section) => !order.includes(section),
+    );
+    return {
+        variant: layout.variant,
+        sectionOrder: [...order, ...missing],
+        hiddenSections: layout.hiddenSections.filter(
+            (section) => section !== "posts",
+        ),
+    };
+}
 
+export type ProfileCustomizationInput = Partial<ProfileCustomization>;
 export function validateProfileCustomizationInput(
     input: unknown,
 ): ProfileCustomization {
@@ -212,6 +243,20 @@ export function validateProfileCustomizationInput(
     };
 }
 
+/**
+ * A stored layout predates any section added since it was saved, and
+ * `assertSectionList` accepts a subset, so those sections would never render.
+ * Append them, in default order, without touching `hiddenSections`: a new
+ * section is visible, which is how its owner finds it.
+ */
+function withMissingSections(layout: ProfileLayout): ProfileLayout {
+    const missing = DEFAULT_PROFILE_LAYOUT.sectionOrder.filter(
+        (section) => !layout.sectionOrder.includes(section),
+    );
+    if (missing.length === 0) return layout;
+    return { ...layout, sectionOrder: [...layout.sectionOrder, ...missing] };
+}
+
 export function normalizeProfileCustomization(
     input: unknown,
 ): ProfileCustomization {
@@ -219,9 +264,13 @@ export function normalizeProfileCustomization(
         return DEFAULT_PROFILE_CUSTOMIZATION;
     }
     try {
-        return validateProfileCustomizationInput(
+        const valid = validateProfileCustomizationInput(
             input as Partial<ProfileCustomization>,
         );
+        return {
+            ...valid,
+            layout: withMissingSections(valid.layout),
+        };
     } catch (err) {
         console.warn(
             "Invalid stored profile customization, falling back to defaults",

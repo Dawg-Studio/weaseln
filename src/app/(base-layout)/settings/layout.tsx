@@ -16,12 +16,20 @@ export default async function SettingsLayout({
             label: "Profile",
         },
         {
+            href: "/settings/portfolio",
+            label: "Portfolio",
+        },
+        {
             href: "/settings/preferences",
             label: "Preferences",
         },
         {
             href: "/settings/account",
             label: "Account",
+        },
+        {
+            href: "/settings/mcp-clients",
+            label: "MCP clients",
         },
     ];
     return (

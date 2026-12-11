@@ -16,6 +16,8 @@ Repository: <https://github.com/Dawg-Studio/weaseln>
 
 ## Codebase
 
+See the [architecture guide](ARCHITECTURE.md) for the source layout and request boundaries, and the [repo skills](AGENTS.md#repo-skills) for feature-specific guidance.
+
 ### Tech stack
 
 #### Frontend
@@ -81,7 +83,7 @@ docker compose up -d
 
 #### 5. Set up the database
 
->*This is part of the `npm run dev` command but it's useful to keep Prisma up-to-date*
+>*Needed once for a fresh local database. Never run this against production.*
 ```bash
 npx prisma generate
 npx prisma db push
@@ -137,6 +139,126 @@ Seeded logins:
     Each hit logs a `[dev-login] issued token for <email>` warning on the server, so dev-login traffic is visible in logs.
 
 The endpoint is gated on `ENABLE_DEV_LOGIN=true`. It returns 404 in any environment where the flag isn't explicitly set — never enabled by default, never inherited from `NODE_ENV`.
+
+## MCP server
+
+weaseln speaks the Model Context Protocol over HTTP, so any MCP client can
+act as you: publish and manage posts, manage an organization, and change
+your profile, your design and your portfolio.
+
+The in-app instructions live at **Settings > Account**, under MCP.
+
+### The endpoint
+
+```
+https://<your-host>/api/mcp
+```
+
+### Connect without keys
+
+A client that supports Client ID Metadata Documents needs no credentials at
+all. Point it at the endpoint and the browser sign-in is the whole setup:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "weaseln": {
+        "type": "remote",
+        "url": "https://<your-host>/api/mcp"
+      }
+    }
+  }
+}
+```
+
+The client names itself with its own public `https://` document, and the
+authorization server metadata at `/.well-known/oauth-authorization-server`
+publishes `client_id_metadata_document_supported: true`, which is how the
+client knows it can. The consent screen shows that document's host.
+
+In OpenCode, leave `oauth.redirect_uri` out of the config: setting it disables
+metadata-document discovery, so the zero-key config stops working.
+
+A registered client still takes priority. When the `client_id` is one Settings
+issued, it is used as a confidential client and the metadata document is never
+consulted.
+
+### Register a client (fallback)
+
+Use this when the client cannot identify itself with a metadata document.
+
+1. Sign in and open **Settings > MCP clients**.
+2. Create a client with a name and a redirect URI. A native client uses a
+   loopback address such as `http://127.0.0.1:19876/callback`; a web client
+   uses an `https://` address.
+3. Copy the client id and secret. The secret is shown once.
+
+### Permissions
+
+A client registered in Settings can only be granted the permissions it was
+created with. A client that names itself with a metadata document asks for its
+permissions directly, and the consent screen lists what it will get.
+
+| Scope               | Grants                                          |
+| ------------------- | ----------------------------------------------- |
+| `posts:read`        | read posts                                      |
+| `posts:write`       | create, update, publish and delete posts        |
+| `org:read`          | read organizations and their members            |
+| `org:write`         | create organizations and manage their members   |
+| `design:read`       | read the profile and post design                |
+| `design:write`      | change the profile and post design              |
+| `profile:read`      | read the profile text: name, bio, links, skills |
+| `profile:write`     | change the profile text                         |
+| `portfolio:read`    | read the resume, experience and showcases       |
+| `portfolio:write`   | upload and delete the resume, manage projects   |
+
+A client registered before the profile and portfolio permissions existed keeps
+the six it was registered with, and the settings page shows each client's
+permissions. Register the client again to give it the new ones.
+
+### OpenCode with a registered client
+
+This is the fallback: fill the id and secret from **Settings > MCP clients**
+into the `oauth` block. Trim its `scope` list to the permissions the client was
+registered with: the list below names all ten, and a request for one the client
+does not have is refused at the authorize step.
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "weaseln": {
+        "type": "remote",
+        "url": "https://<your-host>/api/mcp",
+        "oauth": {
+          "client_id": "{env:WEASELN_MCP_CLIENT_ID}",
+          "client_secret": "{env:WEASELN_MCP_CLIENT_SECRET}",
+          "scope": "posts:read posts:write org:read org:write design:read design:write profile:read profile:write portfolio:read portfolio:write",
+          "callback_port": 19876,
+          "redirect_uri": "http://127.0.0.1:19876/callback"
+        }
+      }
+    }
+  }
+}
+```
+
+The client signs in with OAuth 2.1: the browser opens the consent screen and
+the code is exchanged for a token at `/oauth/token`. The discovery documents
+are at `/.well-known/oauth-authorization-server` and
+`/.well-known/oauth-protected-resource/api/mcp`.
+
+### The database
+
+The OAuth tables live in their own Postgres schema. The schema reaches the
+database as SQL in `prisma/migrations/20261124000000_portfolio_oauth/migration.sql`,
+applied by `scripts/apply-perf-migration.ts` on every build.
+
+Never run `npx prisma db push` against production: the deployed database
+holds tables the schema does not know, so Prisma's diff answers "drop them".
 
 ## License
 

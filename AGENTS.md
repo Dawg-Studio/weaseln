@@ -2,6 +2,18 @@
 
 These rules come from the concerns doc (`docs/CONCERNS.md`) and lessons captured during the browser QA pass. Future agents and contributors must follow them.
 
+## Repo skills
+
+Read [the architecture guide](ARCHITECTURE.md) before changing a feature boundary. Load the matching skill below, or read it directly. When a change moves an entry point, alters a rule, or replaces a test that a guide references, update the guide in the same change.
+
+| Skill | Load when |
+| --- | --- |
+| [Publishing](.agents/skills/weaseln-publishing/SKILL.md) | Posts, drafts, the composer, covers, customization, or Markdown |
+| [Identity and portfolio](.agents/skills/weaseln-identity-portfolio/SKILL.md) | Sign-in, profiles, experience, showcases, or resumes |
+| [Organizations](.agents/skills/weaseln-organizations/SKILL.md) | Organization settings, publishing, membership, or roles |
+| [MCP and OAuth](.agents/skills/weaseln-mcp-oauth/SKILL.md) | Agent tools, registered clients, consent, tokens, or scopes |
+| [Data and migrations](.agents/skills/weaseln-data-migrations/SKILL.md) | Database schema, migrations, seed data, or search artifacts |
+
 ## Pre-completion checklist
 
 Before declaring work done, run **both** of the following and confirm exit 0:
@@ -31,7 +43,8 @@ Running only one is **not** sufficient. The 26 pre-existing lint errors in `Tipt
 
 ## Database / Prisma
 
-- **Prisma 7.10.0 (driver adapters).** Never write `new PrismaClient()` without an adapter — construct via `PrismaPg({ connectionString: process.env.DATABASE_URL })` (see `src/db.ts`), and import the client from `@/generated/prisma/client`, never from `@prisma/client`. Generate with `npx prisma generate`, push schema with `npx prisma db push`, seed with `npm run db:seed`. CLI database commands connect through `DIRECT_URL` (see `prisma.config.ts`); `predev`, `db:setup`, and `build` scripts already wire generate/push.
+- **Prisma 7.10.0 (driver adapters).** Never write `new PrismaClient()` without an adapter — construct via `PrismaPg({ connectionString: process.env.DATABASE_URL })` (see `src/db.ts`), and import the client from `@/generated/prisma/client`, never from `@prisma/client`. Generate with `npx prisma generate`, seed with `npm run db:seed`. CLI database commands connect through `DIRECT_URL` (see `prisma.config.ts`).
+- **`npx prisma db push` must never run against production.** The deployed database holds tables the schema does not know (the legacy `blogs."Blog"` table) and the perf artifacts (`search_doc`), so Prisma's diff answers "drop them". Schema changes reach production as SQL in `prisma/migrations/*/migration.sql`, applied by `scripts/apply-perf-migration.ts` on every build (`predev`, `db:setup`, `build`). Add the SQL, list the file in that script's `SQL_PATHS`, and `prisma/schema.test.ts` fails until you do.
 - **`socials Json[]` may be `null` in the database** even when the seed sets `[]`. Always default to `[]` before spreading on the client: `const socialData = [...(socials ?? [])] as FormSocials[]`. Spreading `null` throws `socials is not iterable` and crashes the page with HTTP 500 — see `docs/CONCERNS.md` A3 and the QA history.
 - **Implicit M2M `following.connect(...)` is unreliable for seeding.** Prisma silently drops some pairs. Write follow rows directly via `prisma.$executeRaw` into `users._UserFollows` with `ON CONFLICT ("A", "B") DO NOTHING`. See `prisma/seed.ts` `SEEDED_FOLLOWS`.
 - **Posts: `_count.post` should count drafts too** when shown on profile pages, not only published. Use `{ _count: { select: { post: true } } }` and add `_count.following` for the following count. See `src/app/(base-layout)/[userId]/page.tsx`.
@@ -69,6 +82,18 @@ Running only one is **not** sufficient. The 26 pre-existing lint errors in `Tipt
 - One browser context per seeded user (Alice, Bob, Carol). The seeded emails and usernames live in `prisma/seed.ts` and are referenced in `docs/QA.md` §1.
 - Anonymous routes that need a session must return **HTTP 307 → `/api/auth/signin?callbackUrl=<encoded protected path>`**, not 200 with the page rendered. Since `pages.signIn` is set, that endpoint then 302s to `/login?callbackUrl=<same-origin protected URL>`, so assert the 307 with redirects disabled or expect a final URL of `/login` (see `docs/QA.md` §2). If a route returns 500 for anonymous, you almost certainly forgot the auth gate (see `src/app/new/page.tsx` history).
 - The standalone Socket.IO server on `ws://localhost:5000` is **not** required for the static-render checks in `docs/QA.md`. Browser console errors about `ws://localhost:5000` are expected if the Socket.IO server isn't running and do not block a "passing" run.
+
+## MCP server
+
+- **MCP tools call the service modules and never Prisma.** A tool in `src/modules/mcp/tools/` resolves the caller from the verified token (`ctx.http.authInfo`) and passes that user to a service function. A tool that reads or writes Prisma directly has duplicated an ownership rule, and the duplication is the bug.
+- **A service function takes the actor explicitly.** The actor is the first argument and one options object is the second. The ownership predicate stays in the `where` clause of the write, so a concurrent change cannot reopen the hole.
+- **OAuth uses authorization code with refresh.** Code exchange requires PKCE `S256`; `plain` is refused. Confidential clients registered in Settings keep first priority; a public client may identify itself with a Client ID Metadata Document whose `client_id` equals its own URL and whose `token_endpoint_auth_method` is `none`, and the consent screen shows that document's host. No dynamic client registration. The token endpoint returns the OAuth error shape, never a stack trace.
+- **The scopes are exactly ten.** `posts:read`, `posts:write`, `org:read`, `org:write`, `design:read`, `design:write`, `profile:read`, `profile:write`, `portfolio:read`, `portfolio:write`. A registered client can only be granted the scopes it was created with, and a metadata client can only request a scope from this list. `profile:*` is the account text; `portfolio:*` is the resume, the experience list and the project showcases.
+- **The profile write lives in `src/modules/profile/service.ts`.** `PATCH /api/user` and the `update_profile` tool both call `updateOwnProfile`, so the allowlist, the socials merge and the post-author sync exist once. The post sync writes only the fields the request named: a save that changed nothing but the bio must not restamp `authorUsername` on every post.
+- **The resume travels over MCP as base64** and the body cap on `/api/mcp` is 8 MiB, derived from the 5 MiB resume limit. On Vercel the platform's 4.5 MB function limit is the real ceiling, so a resume that reaches an agent there is under about 3.4 MiB.
+- **A token is bound to one user and one resource.** The token is bound to the user who consented, and a registered client may only be authorized by the account that registered it. The access token carries an audience, and the endpoint refuses a token minted for another one.
+- **A post body is markdown at the edges and Tiptap JSON in the database.** `src/modules/post-content/markdown.ts` converts both ways. An update that would drop a node the converter cannot represent refuses unless `allowFlatten` is set.
+- **The OAuth tables live in the `oauth` Postgres schema.** `prisma/migrations/20261124000000_portfolio_oauth/migration.sql` creates them, and the build applies that file. A schema change is additive: never edit a deployed table by hand.
 
 ## Cross-references
 

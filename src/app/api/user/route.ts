@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import prisma from "@/db";
 import { auth } from "@/auth";
 import { Prisma, User } from "@/generated/prisma/client";
+import { ProfileError, updateOwnProfile } from "@/modules/profile/service";
 
 const PER_PAGE = 20;
 
@@ -69,32 +70,52 @@ export async function GET(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-    const body = await req.json();
     const session = await auth();
+    if (!session?.user) {
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    let body: Record<string, unknown>;
     try {
-        const user = await prisma.user.update({
-            where: { id: session?.user.id },
-            data: {
-                ...body,
-                ...(body.username && {
-                    username: body.username.replace(/\s/g, ""),
-                }),
-            },
-        });
-        const updatePosts = await prisma.post.updateMany({
-            where: { userId: session?.user.id },
-            data: {
-                author: body.name,
-                authorUsername: body.username
-                    ? body.username.replace(/\s/g, "")
-                    : session?.user.id,
-            },
-        });
-        if (user && updatePosts) {
-            return NextResponse.json({ status: 200 });
+        const parsed: unknown = await req.json();
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+            return NextResponse.json(
+                { error: "Expected an object body" },
+                { status: 400 },
+            );
         }
+        body = parsed as Record<string, unknown>;
+    } catch {
+        return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
+
+    try {
+        await updateOwnProfile({ userId: session.user.id }, body);
+        return NextResponse.json({ status: 200 });
     } catch (err) {
-        console.log(err);
-        return NextResponse.json({ error: err }, { status: 500 });
+        if (err instanceof ProfileError) {
+            // The settings form reads `error.meta.target` to point at the
+            // offending input, and `error` as a string for the toast.
+            if (err.field) {
+                return NextResponse.json(
+                    {
+                        error: {
+                            message: err.message,
+                            meta: { target: [err.field] },
+                        },
+                    },
+                    { status: err.status },
+                );
+            }
+            return NextResponse.json(
+                { error: err.message },
+                { status: err.status },
+            );
+        }
+        console.error("profile PATCH failed", err);
+        return NextResponse.json(
+            { error: "Internal server error" },
+            { status: 500 },
+        );
     }
 }
